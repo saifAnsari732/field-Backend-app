@@ -53,4 +53,8 @@ organizationSchema.pre('save', function (next) {
   next();
 });
 
+const { attachFirestoreSyncPlugin } = require('../services/firebase.service');
+
+organizationSchema.plugin(attachFirestoreSyncPlugin, 'organizations');
+
 module.exports = mongoose.model('Organization', organizationSchema);

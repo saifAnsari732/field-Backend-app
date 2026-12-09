@@ -105,8 +105,11 @@ app.use((err, req, res, next) => {
   next(err);
 });
 
+const { initFirebase, isFirebaseReady } = require('./services/firebase.service');
+initFirebase();
+
 // Health check endpoint (placed BEFORE rate limiter so uptime monitors and CI/CD never get blocked)
-app.get('/api/health', (req, res) => res.json({ status: '1 OK AWS Working CI-CD Live Test', timestamp: new Date() }));
+app.get('/api/health', (req, res) => res.json({ status: '1 OK AWS Working CI-CD Live Test', firebaseReady: isFirebaseReady(), timestamp: new Date() }));
 
 // Rate limitingertbetbfghmfh
 const limiter = rateLimit({

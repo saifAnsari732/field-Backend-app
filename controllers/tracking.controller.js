@@ -829,6 +829,7 @@ exports.updateLocation = async (req, res) => {
     const ledgerSegments = [];
     const acceptedEventIds = [];
     const rejectedEventIds = [];
+    const duplicateEventIds = [];
 
     let totalRawPoints = nonDuplicateCoordinates.length;
     let acceptedPoints = 0;
@@ -888,11 +889,19 @@ exports.updateLocation = async (req, res) => {
         continue;
       }
       if (prevTimestamp && tMs <= prevTimestamp) {
+        const lagMs = prevTimestamp - tMs;
+        // Out-of-order offline point (>3 min older than already-committed live anchor):
+        // Do not clamp to +1s (which causes false supersonic teleport rejections); mark DUPLICATE and skip.
+        if (lagMs > 180000) {
+          duplicateEventIds.push(eventId);
+          continue;
+        }
         // CRITICAL FIX: Phone GPS clock can be 2s to 3min behind server clock (e.g. startTime = new Date()).
         // Only skip if it is an exact duplicate position within 3 seconds; otherwise clamp tMs forward so valid coordinates are NEVER dropped!
         const samePos = Number.isFinite(lastValidLat) && Number.isFinite(lastValidLng) &&
           Math.abs(lat - lastValidLat) < 0.00001 && Math.abs(lng - lastValidLng) < 0.00001;
-        if (samePos && (prevTimestamp - tMs) < 3000) {
+        if (samePos && lagMs < 3000) {
+          duplicateEventIds.push(eventId);
           continue;
         }
         tMs = prevTimestamp + 1000;
@@ -1811,7 +1820,14 @@ exports.updateLocation = async (req, res) => {
       ...nonDuplicateCoordinates.map(c => Number(c.screenDistanceKm) || 0)
     );
 
-    // Bulk update TrackingPoint statuses
+    // Bulk update TrackingPoint statuses (ensures no processed point remains orphaned as PENDING)
+    const handledSet = new Set([...acceptedEventIds, ...rejectedEventIds, ...duplicateEventIds]);
+    for (const c of nonDuplicateCoordinates) {
+      const evId = c?.eventId || `${sessionId}:${extractCaptureTime(c)}:${Number(c?.lat).toFixed(6)}:${Number(c?.lng).toFixed(6)}`;
+      if (!handledSet.has(evId)) {
+        acceptedEventIds.push(evId);
+      }
+    }
     if (acceptedEventIds.length > 0) {
       TrackingPoint.updateMany(
         { sessionId, eventId: { $in: acceptedEventIds } },
@@ -1822,6 +1838,12 @@ exports.updateLocation = async (req, res) => {
       TrackingPoint.updateMany(
         { sessionId, eventId: { $in: rejectedEventIds } },
         { $set: { processingStatus: 'REJECTED' } }
+      ).catch(() => {});
+    }
+    if (duplicateEventIds.length > 0) {
+      TrackingPoint.updateMany(
+        { sessionId, eventId: { $in: duplicateEventIds } },
+        { $set: { processingStatus: 'DUPLICATE' } }
       ).catch(() => {});
     }
 
